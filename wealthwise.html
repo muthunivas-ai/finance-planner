@@ -155,6 +155,9 @@ input[type=range]:focus::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(240,180,
 .chat-overlay{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:1000;display:none;align-items:flex-end;justify-content:flex-end;padding:24px}
 .chat-overlay.open{display:flex}
 .chat-window{width:380px;height:600px;background:var(--bg2);border:1px solid var(--border2);border-radius:16px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 80px rgba(0,0,0,.6)}
+#api-key-gate{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center}
+#chat-body{flex:1;overflow:hidden;min-height:0}
+#chat-body .chat-messages{flex:1;min-height:0}
 .chat-header{padding:16px 20px;background:var(--card);border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between}
 .chat-header-info{display:flex;align-items:center;gap:10px}
 .chat-avatar{width:36px;height:36px;border-radius:50%;background:linear-gradient(135deg,var(--gold),var(--teal));display:flex;align-items:center;justify-content:center;font-size:16px}
@@ -824,17 +827,17 @@ input[type=range]:focus::-webkit-slider-thumb{box-shadow:0 0 0 4px rgba(240,180,
   <div class="chat-window">
     <div class="chat-header">
       <div class="chat-header-info">
-        <div class="chat-avatar">🤖</div>
+        <div class="chat-avatar">✦</div>
         <div>
           <h4>WealthBot</h4>
-          <span>Powered by Gemini • Online</span>
+          <span id="chat-status">Powered by Gemini • Online</span>
         </div>
       </div>
       <button class="chat-close" onclick="closeChat()">✕</button>
     </div>
     <div class="chat-messages" id="chat-messages">
       <div class="msg bot">
-        <div class="msg-bubble">👋 Hi! I'm WealthBot, your AI financial advisor powered by Gemini. I can help you understand your surplus, explain investment options, answer FIRE planning questions, or guide you through any feature of WealthWise. What would you like to know?</div>
+        <div class="msg-bubble">👋 Hi! I'm WealthBot, your AI financial advisor. I can help with your surplus, investment options, FIRE planning, and anything else on WealthWise. What would you like to know?</div>
         <div class="msg-time">Just now</div>
       </div>
     </div>
@@ -1397,10 +1400,24 @@ function switchFIREType(type, btn){
 }
 
 // ═══════════════════════════════════════
-// CHATBOT (Gemini via Anthropic Proxy)
+// CHATBOT — calls local proxy server
+// API key lives in server/.env, never in browser
+// Proxy endpoint: POST http://localhost:3001/api/chat
 // ═══════════════════════════════════════
+const PROXY_URL = 'http://localhost:3001/api/chat';
+let chatHistory = [];
+
+function buildSystemPrompt(){
+  const inc = getIncome(), exp = getExpenses(), surplus = inc - exp;
+  const retAge = document.getElementById('fire-retirement-age')?.value || 50;
+  return `You are WealthBot, an expert AI financial advisor embedded in WealthWise — a personal finance app for India. Help with: investment planning, expense optimisation, FIRE planning, asset allocation, mutual funds, and tax-saving instruments (PPF, NPS, ELSS). Be concise (2–4 paragraphs), actionable, use INR (₹). Always end with a one-line disclaimer that advice is educational and not SEBI-registered.
+
+User context: monthly income ₹${inc.toLocaleString('en-IN')}, expenses ₹${exp.toLocaleString('en-IN')}, investable surplus ₹${surplus.toLocaleString('en-IN')} (${inc>0?(surplus/inc*100).toFixed(1):0}% of income), risk profile: ${currentRisk}, target retirement age: ${retAge}.`;
+}
+
 function openChat(){
   document.getElementById('chat-overlay').classList.add('open');
+  setTimeout(()=>document.getElementById('chat-input').focus(), 80);
 }
 function closeChat(){
   document.getElementById('chat-overlay').classList.remove('open');
@@ -1414,45 +1431,40 @@ function sendSuggestion(el){
   sendChat();
 }
 
-function getFinancialContext(){
-  const inc = getIncome();
-  const exp = getExpenses();
-  const surplus = inc - exp;
-  const retAge = document.getElementById('fire-retirement-age')?.value || 50;
-  return `User's financial context: Monthly income ₹${inc.toLocaleString('en-IN')}, expenses ₹${exp.toLocaleString('en-IN')}, investable surplus ₹${surplus.toLocaleString('en-IN')} (${inc>0?(surplus/inc*100).toFixed(1):0}% ratio), risk profile: ${currentRisk}, target retirement age: ${retAge}. App is WealthWise, an Indian personal finance advisor targeting salaried professionals in India.`;
-}
-
 async function sendChat(){
   const input = document.getElementById('chat-input');
   const msg = input.value.trim();
   if(!msg) return;
-  input.value = '';
+  input.value='';
   appendMsg('user', msg);
   document.getElementById('chat-suggestions').style.display='none';
+
+  chatHistory.push({role:'user', content: msg});
+  if(chatHistory.length > 12) chatHistory = chatHistory.slice(-12);
+
   const typingId = showTyping();
   try {
-    const context = getFinancialContext();
-    const response = await fetch('https://api.anthropic.com/v1/messages',{
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({
-        model:'claude-sonnet-4-20250514',
-        max_tokens:1000,
-        system:`You are WealthBot, an expert AI financial advisor for WealthWise — an Indian personal finance app. You help users with: investment planning, expense optimisation, FIRE (Financial Independence Retire Early) planning, asset allocation, mutual funds, tax saving instruments (PPF, NPS, ELSS), and general personal finance in India. Keep responses concise (2-4 paragraphs max), actionable, and use INR (₹). Always add a brief disclaimer that suggestions are educational, not SEBI-registered advice. ${context}`,
-        messages:[{role:'user',content:msg}]
+    const res = await fetch(PROXY_URL, {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({
+        system: buildSystemPrompt(),
+        messages: chatHistory
       })
     });
     removeTyping(typingId);
-    if(response.ok){
-      const data = await response.json();
-      const text = data.content?.map(c=>c.text||'').join('\n') || 'Sorry, I could not get a response.';
+    if(res.ok){
+      const data = await res.json();
+      const text = data.reply || 'No response received.';
+      chatHistory.push({role:'assistant', content: text});
       appendMsg('bot', text);
     } else {
-      appendMsg('bot', '⚠️ I encountered an error connecting to the AI. Please check your API key configuration or try again. (Status: '+response.status+')');
+      const err = await res.json().catch(()=>({}));
+      appendMsg('bot', `⚠️ Server error (${res.status}): ${err.error || 'Unknown error'}. Make sure the proxy server is running.`);
     }
-  } catch(err){
+  } catch(e){
     removeTyping(typingId);
-    appendMsg('bot', '⚠️ Connection error. Make sure the WealthWise app has API access configured. I\'m here to help with any finance questions!');
+    appendMsg('bot', '⚠️ Cannot reach the proxy server. Run <code>npm start</code> inside the <strong>server/</strong> folder, then try again.');
   }
 }
 
